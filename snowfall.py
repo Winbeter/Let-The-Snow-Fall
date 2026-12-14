@@ -29,7 +29,7 @@ import signal
 import sys
 import time
 
-VERSION = "2.8"
+VERSION = "2.9"
 APP_ID = "snowfall-overlay"
 DBUS_SERVICE = "org.snowfall.Overlay"
 DBUS_PATH = "/Overlay"
@@ -50,7 +50,20 @@ BUCKET_SHIFT = 6   # x-bucket size for collision lookup (64 px)
 PACK = 0.35        # how much depth a flake adds (area * PACK / COL)
 SLOPE = 2.2        # max height difference between neighbour columns before avalanching
 # the steepest slope snow holds varies a little from place to place
-COHESION = 6.0    # packed snow can hold a steep step this tall if there's snow behind it
+COHESION = 5.0    # packed snow can hold a steep step this tall at the edge of a flat shelf
+
+
+def shelf_edge(d, b, ex, n, i, j, tol):
+    """True if column i is the edge of a flat shelf (the two columns behind it,
+    away from j, are about as high as i). Only such an edge can hold a steep
+    step; on a slope or a narrow ridge snow slumps to its natural angle."""
+    step = i - j
+    h = d[i] - b[i]
+    for m in (1, 2):
+        k = i + step * m
+        if k < 0 or k >= n or not ex[k] or abs((d[k] - b[k]) - h) > tol:
+            return False
+    return True
 SLOPE_TAB = [SLOPE * (0.8 + 0.45 * ((math.sin(i * 12.9898) * 43758.5453) % 1.0)) for i in range(4096)]
 EDGE_HOLD = 2.5    # how much snow a window edge column holds before it spills off
 MAX_FLAKES = 4000     # new snowfall stops spawning above this
@@ -3227,10 +3240,8 @@ class World:
                     break
                 diff = (di - b[i]) - (d[j] - b[j])
                 sl = SLOPE_TAB[(base_idx + min(i, j)) & 4095]
-                k = 2 * i - j
                 pk = p.packed
-                if (pk[i] > 0.05 and 0 <= k < n and ex[k]
-                        and (d[k] - b[k]) >= (di - b[i]) - sl):
+                if pk[i] > 0.05 and shelf_edge(d, b, ex, n, i, j, 1.5):
                     sl += COHESION * max(pk[i], pk[j])
                 if diff > sl:
                     amt = min(di, (diff - sl) * 0.5 + 0.01)
@@ -3313,10 +3324,8 @@ class World:
                         continue
                     # packed snow holds a steep wall if there's snow behind it;
                     # a lone spike has nothing to lean on and falls over
-                    k = 2 * i - j
                     pk = p.packed
-                    if (pk[i] > 0.05 and 0 <= k < n and ex[k]
-                            and (d[k] - b[k]) >= (di - b[i]) - sl):
+                    if pk[i] > 0.05 and shelf_edge(d, b, ex, n, i, j, 1.5):
                         sl += COHESION * max(pk[i], pk[j])
                     if diff > sl:
                         excess = diff - sl
@@ -3333,6 +3342,20 @@ class World:
                         p.touch(min(i, j), max(i, j))
                         p.active.add(i)
                         p.active.add(j)
+                # sharp peaks sag into rounded mounds, like real snow
+                if 0 < i < n - 1 and ex[i - 1] and ex[i + 1] and d[i] > 0.0:
+                    hi_ = d[i] - b[i]
+                    sl0 = SLOPE_TAB[(base_idx + i) & 4095] * 0.6
+                    ea = hi_ - (d[i - 1] - b[i - 1]) - sl0
+                    eb = hi_ - (d[i + 1] - b[i + 1]) - sl0
+                    if ea > 0.05 and eb > 0.05:
+                        ma = min(ea * 0.25 * rate, d[i] * 0.25)
+                        mb = min(eb * 0.25 * rate, d[i] * 0.25)
+                        d[i] -= ma + mb
+                        d[i - 1] += ma
+                        d[i + 1] += mb
+                        p.touch(i - 1, i + 1)
+                        p.active.update((i - 1, i, i + 1))
 
     def wind_drift(self, wind):
         """Strong gusts push the loose top layer of the ground snow downwind,
@@ -3944,7 +3967,7 @@ class World:
                     else:
                         self.spill(p.x0 + (j + 0.5) * COL, p.y + p.top - 3, amt, side * 70.0, -20.0, 1.0)
                         continue
-                width = max(6, int((maxx - minx) * INV_COL) + 5)
+                width = max(9, int((maxx - minx) * INV_COL) + 8)
                 self.deposit_spread(p, j, side, amt, width, (i0, i1 - 1))
                 # pushed too much? whatever rises well above the arrow slides back
                 # over it and settles in the groove just behind
@@ -3962,7 +3985,7 @@ class World:
                     jb = i0 - 1 if side > 0 else i1
                     fly = took * 0.15 if (took > 1.5 and random.random() < 0.15) else 0.0
                     if 0 <= jb < p.n and ex[jb]:
-                        self.deposit_spread(p, jb, -side, took - fly, 4, (i0, i1 - 1))
+                        self.deposit_spread(p, jb, -side, took - fly, 8, (i0, i1 - 1))
                     else:
                         fly = took
                     if fly > 0.02:                    # now and then a clump tumbles over
